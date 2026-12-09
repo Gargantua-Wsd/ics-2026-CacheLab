@@ -58,8 +58,53 @@ static void usage(const char *prog)
  */
 static void access_cache(uint64_t addr)
 {
-    (void)addr;
-    (void)tick;
+    // b==64 或 s+b==64 时直接右移64位在C里是UB，x86下会被截成移0位，拆开判一下
+    uint64_t block = (b >= 64) ? 0ULL : (addr >> b);
+    uint64_t mask = (s == 0) ? 0ULL : ((1ULL << s) - 1ULL);
+    size_t set_idx = (size_t)(block & mask);
+    uint64_t tag = (s + b >= 64) ? 0ULL : (addr >> (s + b));
+
+    line_t *set_lines = &cache[set_idx * (size_t)E];
+    int empty_idx = -1, lru_idx = 0;
+    int i;
+
+    tick++;
+
+    // 先看当前组里有没有命中
+    for (i = 0; i < E; i++) {
+        if (set_lines[i].valid && set_lines[i].tag == tag) {
+            set_lines[i].last_used = tick;
+            hits++;
+            if (verbose)
+                printf(" hit");
+            return;
+        }
+    }
+
+    // 先找空行，满了就顺便记下 last_used 最小的那行替换
+    misses++;
+    for (i = 0; i < E; i++) {
+        if (!set_lines[i].valid) {
+            empty_idx = i;
+            break;
+        }
+        if (set_lines[i].last_used < set_lines[lru_idx].last_used)
+            lru_idx = i;
+    }
+
+    if (empty_idx != -1) {
+        set_lines[empty_idx].valid = 1;
+        set_lines[empty_idx].tag = tag;
+        set_lines[empty_idx].last_used = tick;
+        if (verbose)
+            printf(" miss");
+    } else {
+        set_lines[lru_idx].tag = tag;
+        set_lines[lru_idx].last_used = tick;
+        evictions++;
+        if (verbose)
+            printf(" miss eviction");
+    }
 }
 
 /* replay - run every data access in the trace through the cache */
